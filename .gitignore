@@ -8,3 +8,12 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Tool caches
+.pytest_cache/
+.ruff_cache/
+.ty/
+
+# Build lock / artifacts
+uv.lock
+*.whl
