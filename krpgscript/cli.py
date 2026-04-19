@@ -9,7 +9,13 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from krpgscript.parser import ParseError, format_text, node_to_dict, parse_text
+from krpgscript.parser import (
+    ParseError,
+    format_text,
+    format_traceback,
+    node_to_dict,
+    parse_text,
+)
 
 _SCRIPT_SUFFIX = ".krpg"
 
@@ -74,9 +80,12 @@ def _run_check(paths: list[Path]) -> int:
 
     for path in paths:
         try:
-            parse_text(path.read_text(encoding="utf-8"))
+            parse_text(path.read_text(encoding="utf-8"), source_name=str(path))
         except (OSError, ParseError, ValueError) as error:
-            errors.append(f"{path}: {error}")
+            if isinstance(error, ParseError):
+                errors.append(format_traceback(error))
+            else:
+                errors.append(f"{path}: {error}")
             continue
 
         print(f"OK: {path}")
@@ -95,14 +104,17 @@ def _run_format(paths: list[Path]) -> int:
     for path in paths:
         try:
             source = path.read_text(encoding="utf-8")
-            formatted = format_text(source)
+            formatted = format_text(source, source_name=str(path))
             if formatted != source:
                 path.write_text(formatted, encoding="utf-8")
                 print(f"Formatted: {path}")
             else:
                 print(f"Unchanged: {path}")
         except (OSError, ParseError, ValueError) as error:
-            errors.append(f"{path}: {error}")
+            if isinstance(error, ParseError):
+                errors.append(format_traceback(error))
+            else:
+                errors.append(f"{path}: {error}")
 
     if errors:
         for error in errors:
@@ -119,9 +131,12 @@ def _run_json(paths: list[Path], output: Path | None) -> int:
     for path in paths:
         try:
             source = path.read_text(encoding="utf-8")
-            root = parse_text(source)
+            root = parse_text(source, source_name=str(path))
         except (OSError, ParseError, ValueError) as error:
-            errors.append(f"{path}: {error}")
+            if isinstance(error, ParseError):
+                errors.append(format_traceback(error))
+            else:
+                errors.append(f"{path}: {error}")
             continue
 
         trees.append({"path": str(path), "tree": node_to_dict(root)})
@@ -149,9 +164,6 @@ def _resolve_paths(raw_paths: Sequence[str], parser: argparse.ArgumentParser) ->
 
     for raw_path in raw_paths:
         expanded = _expand_path(raw_path)
-        if not expanded:
-            parser.exit(1, f"No KRPG files matched: {raw_path}\n")
-
         for path in expanded:
             normalized = path.expanduser().absolute()
             if normalized in seen:
@@ -159,6 +171,9 @@ def _resolve_paths(raw_paths: Sequence[str], parser: argparse.ArgumentParser) ->
 
             seen.add(normalized)
             resolved.append(normalized)
+
+    if not resolved:
+        parser.exit(1, "No KRPG files matched\n")
 
     return resolved
 
@@ -171,13 +186,9 @@ def _expand_path(raw_path: str) -> list[Path]:
         return _collect_krpg_files(matches)
 
     if candidate.is_dir():
-        return sorted(
-            path
-            for path in candidate.rglob(f"*{_SCRIPT_SUFFIX}")
-            if path.is_file()
-        )
+        return sorted(path for path in candidate.rglob(f"*{_SCRIPT_SUFFIX}") if path.is_file())
 
-    if candidate.is_file():
+    if candidate.is_file() and candidate.suffix == _SCRIPT_SUFFIX:
         return [candidate]
 
     return []
@@ -189,11 +200,7 @@ def _collect_krpg_files(paths: list[Path]) -> list[Path]:
     for path in paths:
         if path.is_dir():
             collected.extend(
-                sorted(
-                    item
-                    for item in path.rglob(f"*{_SCRIPT_SUFFIX}")
-                    if item.is_file()
-                )
+                sorted(item for item in path.rglob(f"*{_SCRIPT_SUFFIX}") if item.is_file())
             )
             continue
 

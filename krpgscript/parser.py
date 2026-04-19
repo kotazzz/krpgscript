@@ -14,8 +14,87 @@ from dataclasses import dataclass, field
 from enum import Enum, auto
 
 
+@dataclass(slots=True, frozen=True)
+class SourceLocation:
+    """Source position for a token or AST node."""
+
+    source_name: str
+    line: int
+    column: int
+    line_text: str
+
+
+@dataclass(slots=True, frozen=True)
+class TraceFrame:
+    """Single frame in a parser traceback."""
+
+    kind: str
+    symbol: str
+    location: SourceLocation
+
+
+@dataclass(slots=True)
+class Token:
+    """Token produced by the tokenizer with source position."""
+
+    type: TokenType
+    value: str
+    location: SourceLocation
+
+    def __iter__(self):
+        """Yield token type and value for tuple-compatible unpacking."""
+        yield self.type
+        yield self.value
+
+    def __len__(self) -> int:
+        """Return the tuple-compatible token length."""
+        return 2
+
+    def __getitem__(self, index: int):
+        """Return token type or value by tuple-style index."""
+        if index == 0:
+            return self.type
+        if index == 1:
+            return self.value
+        raise IndexError(index)
+
+    def __eq__(self, other: object) -> bool:
+        """Compare tokens using type/value semantics for tuple compatibility."""
+        if isinstance(other, Token):
+            return (
+                self.type == other.type
+                and self.value == other.value
+                and self.location == other.location
+            )
+
+        if isinstance(other, tuple) and len(other) == 2:
+            return self.type == other[0] and self.value == other[1]
+
+        if isinstance(other, list) and len(other) == 2:
+            return self.type == other[0] and self.value == other[1]
+
+        return False
+
+
 class ParseError(ValueError):
     """Raised when token stream cannot be parsed into a valid tree."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        traceback: Sequence[TraceFrame] | None = None,
+        hint: str | None = None,
+    ) -> None:
+        """Initialize a parse error with traceback metadata."""
+        super().__init__(message)
+        self.message = message
+        self.traceback = list(traceback or [])
+        self.hint = hint
+
+    def __str__(self) -> str:
+        """Return the human-readable parse error message."""
+        return self.message
 
 
 class TokenType(Enum):
@@ -31,6 +110,7 @@ class Command:
     """Leaf command node."""
 
     content: list[str] = field(default_factory=list)
+    location: SourceLocation | None = field(default=None, repr=False)
     parent: Section | None = field(default=None, repr=False)
 
     @property
@@ -49,6 +129,7 @@ class Section:
     """Section node that can contain nested sections and commands."""
 
     content: list[str] = field(default_factory=list)
+    location: SourceLocation | None = field(default=None, repr=False)
     parent: Section | None = field(default=None, repr=False)
     children: list[Section | Command] = field(default_factory=list)
 
@@ -107,7 +188,7 @@ def _child_matches(child: Section | Command, *, command: bool, section: bool) ->
     return section
 
 
-def tokenize(text: str) -> list[tuple[TokenType, str]]:
+def tokenize(text: str, *, source_name: str = "<string>") -> list[Token]:
     """Convert source text into token sequence.
 
     Rules:
@@ -116,117 +197,284 @@ def tokenize(text: str) -> list[tuple[TokenType, str]]:
     - '#' starts a comment until newline
     - newline produces NEWLINE tokens
     """
-    tokens: list[tuple[TokenType, str]] = []
+    tokens: list[Token] = []
     temp: list[str] = []
 
     is_string = False
     is_comment = False
     close_char: str | None = None
+    token_location: SourceLocation | None = None
+    string_location: SourceLocation | None = None
+
+    source_lines = text.splitlines()
+
+    def current_line_text(line_number: int) -> str:
+        if 1 <= line_number <= len(source_lines):
+            return source_lines[line_number - 1]
+        return ""
+
+    def raise_unclosed_string() -> None:
+        assert string_location is not None
+        raise ParseError(
+            "Unclosed string literal",
+            traceback=[
+                TraceFrame(
+                    kind="string",
+                    symbol=close_char or '"',
+                    location=string_location,
+                )
+            ],
+            hint=f"Close the string with {close_char or '"'} before the line break.",
+        )
 
     def add_temp(token_type: TokenType = TokenType.COMMAND) -> None:
+        nonlocal token_location
         if temp or is_string:
             token = "".join(temp).strip()
-            tokens.append((token_type, token))
+            if token_location is None:
+                token_location = SourceLocation(source_name, 1, 1, current_line_text(1))
+            tokens.append(Token(token_type, token, token_location))
             temp.clear()
+            token_location = None
 
-    for char in text.strip():
+    line = 1
+    column = 1
+    index = 0
+    while index < len(text):
+        char = text[index]
+        line_text = current_line_text(line)
+
         if is_string:
+            if char == "\n":
+                raise_unclosed_string()
+
             if char == close_char:
+                if string_location is not None:
+                    token_location = string_location
                 add_temp()
                 is_string = False
                 close_char = None
+                string_location = None
             else:
                 temp.append(char)
+            if char == "\n":
+                line += 1
+                column = 1
+            else:
+                column += 1
+            index += 1
             continue
 
         if is_comment:
             if char == "\n":
                 is_comment = False
-                tokens.append((TokenType.NEWLINE, "\n"))
+                tokens.append(
+                    Token(
+                        TokenType.NEWLINE,
+                        "\n",
+                        SourceLocation(source_name, line, column, line_text),
+                    )
+                )
+                line += 1
+            column += 1
+            index += 1
             continue
 
         if char in "{}":
             add_temp()
-            tokens.append((TokenType.BRACE, char))
+            tokens.append(
+                Token(
+                    TokenType.BRACE,
+                    char,
+                    SourceLocation(source_name, line, column, line_text),
+                )
+            )
+            column += 1
+            index += 1
             continue
 
         if char in {'"', "'", "`"}:
             add_temp()
             is_string = True
             close_char = char
+            string_location = SourceLocation(source_name, line, column, line_text)
+            column += 1
+            index += 1
             continue
 
         if char == "#":
             add_temp()
             is_comment = True
+            column += 1
+            index += 1
             continue
 
         if char == "\n":
             add_temp()
-            tokens.append((TokenType.NEWLINE, "\n"))
+            tokens.append(
+                Token(
+                    TokenType.NEWLINE,
+                    "\n",
+                    SourceLocation(source_name, line, column, line_text),
+                )
+            )
+            line += 1
+            column = 1
+            index += 1
             continue
 
         if char in {" ", "\t", "\r"}:
             add_temp()
+            column += 1
+            index += 1
             continue
 
+        if token_location is None:
+            token_location = SourceLocation(source_name, line, column, line_text)
         temp.append(char)
+        column += 1
+        index += 1
 
     if is_string:
-        raise ParseError("Unclosed string literal")
+        raise_unclosed_string()
 
     add_temp()
-    tokens.append((TokenType.NEWLINE, "\n"))
     return tokens
 
 
-def parse(tokens: list[tuple[TokenType, str]]) -> Section:
+def parse(tokens: Sequence[Token | tuple[TokenType, str]]) -> Section:
     """Parse token stream into a root Section node."""
     root = Section()
     selected = root
     current: list[str] = []
+    current_location: SourceLocation | None = None
 
-    for token_type, token in tokens:
+    for raw_token in tokens:
+        token = _coerce_token(raw_token)
+        token_type = token.type
         if token_type == TokenType.BRACE:
-            if token == "{":
-                node = Section(content=list(current))
+            if token.value == "{":
+                node = Section(content=list(current), location=current_location or token.location)
                 current.clear()
+                current_location = None
                 selected.add_child(node)
                 selected = node
             else:
                 if current:
-                    selected.add_child(Command(content=list(current)))
+                    selected.add_child(
+                        Command(content=list(current), location=current_location or token.location)
+                    )
                     current.clear()
+                    current_location = None
                 if selected.parent is None:
-                    raise ParseError("Unexpected closing brace '}'")
+                    raise ParseError(
+                        "Unexpected closing brace '}'",
+                        traceback=[
+                            *_traceback_frames(selected),
+                            TraceFrame(kind="token", symbol="}", location=token.location),
+                        ],
+                        hint="Remove the extra `}` or open a matching `{` first.",
+                    )
                 selected = selected.parent
             continue
 
         if token_type == TokenType.COMMAND:
-            current.append(token)
+            if not current:
+                current_location = token.location
+            current.append(token.value)
             continue
 
         if token_type == TokenType.NEWLINE and current:
-            selected.add_child(Command(content=list(current)))
+            selected.add_child(
+                Command(content=list(current), location=current_location or token.location)
+            )
             current.clear()
+            current_location = None
+
+    if current:
+        selected.add_child(Command(content=list(current), location=current_location))
 
     if selected.parent is not None:
-        raise ParseError("Unclosed section block: missing '}'")
+        raise ParseError(
+            "Unclosed section block: missing '}'",
+            traceback=_traceback_frames(selected),
+            hint="Add a closing `}` for the most recent open section.",
+        )
 
     return root
 
 
-def parse_text(text: str) -> Section:
+def parse_text(text: str, *, source_name: str = "<string>") -> Section:
     """Parse source text directly into a tree."""
-    return parse(tokenize(text))
+    return parse(tokenize(text, source_name=source_name))
+
+
+def format_traceback(error: ParseError) -> str:
+    """Render a parse error as a Python-style traceback."""
+    lines = ["Traceback (most recent call last):"]
+
+    for frame in error.traceback:
+        location = frame.location
+        symbol = _quote_symbol(frame.symbol)
+        lines.append(
+            f'  File "{location.source_name}", line {location.line}, column {location.column}, '
+            f"in {frame.kind} {symbol}"
+        )
+        if location.line_text:
+            lines.append(f"    {location.line_text}")
+            lines.append(f"    {' ' * (location.column - 1)}^")
+
+    lines.append(f"ParseError: {error}")
+    if error.hint:
+        lines.append(f"Hint: {error.hint}")
+
+    return "\n".join(lines)
+
+
+def _coerce_token(token: Token | tuple[TokenType, str]) -> Token:
+    if isinstance(token, Token):
+        return token
+
+    token_type, value = token
+    return Token(token_type, value, SourceLocation("<string>", 1, 1, ""))
+
+
+def _traceback_frames(section: Section) -> list[TraceFrame]:
+    frames: list[TraceFrame] = []
+    current: Section | None = section
+
+    while current is not None and current.parent is not None:
+        if current.location is not None:
+            frames.append(
+                TraceFrame(
+                    kind="section",
+                    symbol=_node_symbol(current),
+                    location=current.location,
+                )
+            )
+        current = current.parent
+
+    frames.reverse()
+    return frames
+
+
+def _node_symbol(node: Section | Command) -> str:
+    parts = [part for part in [node.name, *node.args] if part]
+    return " ".join(parts) if parts else "<root>"
+
+
+def _quote_symbol(symbol: str) -> str:
+    if symbol in {'"', "'", "`"}:
+        return repr(symbol)
+    return f"`{symbol}`"
 
 
 _SAFE_TOKEN_RE = re.compile(r"^[^\s{}#\"'`]+$")
 
 
-def format_text(text: str) -> str:
+def format_text(text: str, *, source_name: str = "<string>") -> str:
     """Parse source text and return a normalized KRPG script."""
-    return format_section(parse_text(text))
+    return format_section(parse_text(text, source_name=source_name))
 
 
 def format_section(section: Section) -> str:

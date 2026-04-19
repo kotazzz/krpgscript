@@ -88,13 +88,26 @@ def test_parse_example_krpg_script() -> None:
 
 
 def test_parse_fails_on_unbalanced_braces() -> None:
-    with pytest.raises(ParseError, match="Unclosed section block"):
-        parse_text("root {\n  say hello\n")
+    with pytest.raises(ParseError) as error_info:
+        parse_text("root {\n  say hello\n", source_name="story.krpg")
 
-    with pytest.raises(ParseError, match="Unexpected closing brace"):
-        parse_text("}\n")
+    error = error_info.value
+    assert error.traceback
+    assert error.traceback[-1].location.source_name == "story.krpg"
+    assert error.hint == "Add a closing `}` for the most recent open section."
+
+    with pytest.raises(ParseError) as error_info:
+        parse_text("}\n", source_name="story.krpg")
+
+    error = error_info.value
+    assert error.traceback[-1].symbol == "}"
+    assert error.hint == "Remove the extra `}` or open a matching `{` first."
 
 
 def test_parse_fails_on_unclosed_string() -> None:
-    with pytest.raises(ParseError, match="Unclosed string literal"):
-        parse_text('say "hello')
+    with pytest.raises(ParseError) as error_info:
+        parse_text('say "hello\nnext', source_name="story.krpg")
+
+    error = error_info.value
+    assert error.traceback[-1].symbol == '"'
+    assert error.hint == 'Close the string with " before the line break.'

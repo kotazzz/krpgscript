@@ -49,6 +49,20 @@ def test_check_accepts_recursive_glob(tmp_path: Path, capsys) -> None:
     assert f"OK: {script_path}" in captured.out
 
 
+def test_check_ignores_non_krpg_files_in_mixed_arguments(tmp_path: Path, capsys) -> None:
+    py_path = tmp_path / "script.py"
+    krpg_path = tmp_path / "story.krpg"
+    py_path.write_text("print('ignore me')\n", encoding="utf-8")
+    krpg_path.write_text("game {\n  title demo\n}\n", encoding="utf-8")
+
+    exit_code = run(["check", str(py_path), str(krpg_path)])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert f"OK: {krpg_path}" in captured.out
+    assert "script.py" not in captured.out
+
+
 def test_format_rewrites_script_in_place(tmp_path: Path) -> None:
     script_path = tmp_path / "story.krpg"
     script_path.write_text("game{title demo}\n", encoding="utf-8")
@@ -108,3 +122,16 @@ def test_json_exports_multiple_trees_for_directory(tmp_path: Path) -> None:
     assert isinstance(payload, list)
     assert payload[0]["path"].endswith("first.krpg")
     assert payload[1]["path"].endswith("second.krpg")
+
+
+def test_check_prints_traceback_for_unclosed_section(tmp_path: Path, capsys) -> None:
+    script_path = tmp_path / "broken.krpg"
+    script_path.write_text("game {\n  title demo\n", encoding="utf-8")
+
+    exit_code = run(["check", str(script_path)])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "Traceback (most recent call last):" in captured.err
+    assert f'File "{script_path}"' in captured.err
+    assert "Add a closing `}`" in captured.err
