@@ -66,6 +66,26 @@ for child in game.children:
 uv run python examples/run_example.py
 ```
 
+### CLI
+
+Проверка синтаксиса для файла, папки или glob-пути:
+
+```bash
+krpgscript check examples/story.krpg examples/
+```
+
+Форматирование одного или нескольких файлов:
+
+```bash
+krpgscript format examples/**/*.krpg
+```
+
+Экспорт дерева в JSON:
+
+```bash
+krpgscript json examples/story.krpg -o story.json
+```
+
 ## Разработка
 
 Установить зависимости:

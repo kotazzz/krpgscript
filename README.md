@@ -67,6 +67,26 @@ for child in game.children:
 uv run python examples/run_example.py
 ```
 
+### CLI
+
+Validate syntax for a file, directory, or glob:
+
+```bash
+krpgscript check examples/story.krpg examples/
+```
+
+Format one or more files in place:
+
+```bash
+krpgscript format examples/**/*.krpg
+```
+
+Export the tree to JSON:
+
+```bash
+krpgscript json examples/story.krpg -o story.json
+```
+
 ## Development
 
 Install dependencies:

@@ -1,0 +1,110 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from krpgscript.cli import run
+
+
+def test_check_accepts_valid_script(tmp_path: Path, capsys) -> None:
+    script_path = tmp_path / "story.krpg"
+    script_path.write_text("game {\n  title demo\n}\n", encoding="utf-8")
+
+    exit_code = run(["check", str(script_path)])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert f"OK: {script_path}" in captured.out
+
+
+def test_check_accepts_directory_and_ignores_non_krpg_files(
+    tmp_path: Path,
+    capsys,
+) -> None:
+    scripts_dir = tmp_path / "scripts"
+    nested_dir = scripts_dir / "nested"
+    nested_dir.mkdir(parents=True)
+
+    (scripts_dir / "ignore.txt").write_text("not a krpg file", encoding="utf-8")
+    (nested_dir / "story.krpg").write_text("game {\n  title demo\n}\n", encoding="utf-8")
+
+    exit_code = run(["check", str(scripts_dir)])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert "story.krpg" in captured.out
+    assert "ignore.txt" not in captured.out
+
+
+def test_check_accepts_recursive_glob(tmp_path: Path, capsys) -> None:
+    nested_dir = tmp_path / "a" / "b"
+    nested_dir.mkdir(parents=True)
+    script_path = nested_dir / "story.krpg"
+    script_path.write_text("game {\n  title demo\n}\n", encoding="utf-8")
+
+    exit_code = run(["check", str(tmp_path / "**" / "*.krpg")])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert f"OK: {script_path}" in captured.out
+
+
+def test_format_rewrites_script_in_place(tmp_path: Path) -> None:
+    script_path = tmp_path / "story.krpg"
+    script_path.write_text("game{title demo}\n", encoding="utf-8")
+
+    exit_code = run(["format", str(script_path)])
+
+    assert exit_code == 0
+    assert script_path.read_text(encoding="utf-8") == "game {\n\ttitle demo\n}\n"
+
+
+def test_format_rewrites_multiple_scripts_in_directory(tmp_path: Path) -> None:
+    scripts_dir = tmp_path / "scripts"
+    nested_dir = scripts_dir / "nested"
+    nested_dir.mkdir(parents=True)
+
+    first_path = scripts_dir / "first.krpg"
+    second_path = nested_dir / "second.krpg"
+    first_path.write_text("game{title first}\n", encoding="utf-8")
+    second_path.write_text("game{title second}\n", encoding="utf-8")
+
+    exit_code = run(["format", str(scripts_dir)])
+
+    assert exit_code == 0
+    assert first_path.read_text(encoding="utf-8") == "game {\n\ttitle first\n}\n"
+    assert second_path.read_text(encoding="utf-8") == "game {\n\ttitle second\n}\n"
+
+
+def test_json_exports_tree(tmp_path: Path) -> None:
+    script_path = tmp_path / "story.krpg"
+    output_path = tmp_path / "story.json"
+    script_path.write_text("game {\n  title demo\n}\n", encoding="utf-8")
+
+    exit_code = run(["json", str(script_path), "-o", str(output_path)])
+
+    payload = json.loads(output_path.read_text(encoding="utf-8"))
+    assert exit_code == 0
+    assert payload["kind"] == "section"
+    assert payload["name"] is None
+    assert payload["children"][0]["name"] == "game"
+
+
+def test_json_exports_multiple_trees_for_directory(tmp_path: Path) -> None:
+    scripts_dir = tmp_path / "scripts"
+    nested_dir = scripts_dir / "nested"
+    nested_dir.mkdir(parents=True)
+
+    first_path = scripts_dir / "first.krpg"
+    second_path = nested_dir / "second.krpg"
+    output_path = tmp_path / "bundle.json"
+    first_path.write_text("game {\n  title first\n}\n", encoding="utf-8")
+    second_path.write_text("game {\n  title second\n}\n", encoding="utf-8")
+
+    exit_code = run(["json", str(scripts_dir), "-o", str(output_path)])
+
+    payload = json.loads(output_path.read_text(encoding="utf-8"))
+    assert exit_code == 0
+    assert isinstance(payload, list)
+    assert payload[0]["path"].endswith("first.krpg")
+    assert payload[1]["path"].endswith("second.krpg")

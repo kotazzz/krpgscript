@@ -7,6 +7,9 @@ The parser builds a tree with two node types:
 
 from __future__ import annotations
 
+import json
+import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import Enum, auto
 
@@ -216,3 +219,76 @@ def parse(tokens: list[tuple[TokenType, str]]) -> Section:
 def parse_text(text: str) -> Section:
     """Parse source text directly into a tree."""
     return parse(tokenize(text))
+
+
+_SAFE_TOKEN_RE = re.compile(r"^[^\s{}#\"'`]+$")
+
+
+def format_text(text: str) -> str:
+    """Parse source text and return a normalized KRPG script."""
+    return format_section(parse_text(text))
+
+
+def format_section(section: Section) -> str:
+    """Serialize a section tree back into KRPG source text."""
+    lines: list[str] = []
+
+    def emit_node(node: Section | Command, depth: int) -> None:
+        indent = "\t" * depth
+
+        if isinstance(node, Command):
+            lines.append(f"{indent}{_format_tokens(node.content)}")
+            return
+
+        if node.name is None:
+            lines.append(f"{indent}{{")
+        else:
+            header = _format_tokens(node.content)
+            lines.append(f"{indent}{header} {{" if header else f"{indent}{{")
+
+        for child in node.children:
+            emit_node(child, depth + 1)
+
+        lines.append(f"{indent}}}")
+
+    for child in section.children:
+        emit_node(child, 0)
+
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
+def node_to_dict(node: Section | Command) -> dict[str, object]:
+    """Convert a node tree into a JSON-serializable dictionary."""
+    if isinstance(node, Command):
+        return {
+            "kind": "command",
+            "name": node.name,
+            "args": list(node.args),
+        }
+
+    return {
+        "kind": "section",
+        "name": node.name,
+        "args": list(node.args),
+        "children": [node_to_dict(child) for child in node.children],
+    }
+
+
+def section_to_json(section: Section, *, indent: int = 2) -> str:
+    """Serialize a parsed tree into formatted JSON."""
+    return json.dumps(node_to_dict(section), ensure_ascii=False, indent=indent)
+
+
+def _format_tokens(tokens: Sequence[str]) -> str:
+    return " ".join(_format_token(token) for token in tokens)
+
+
+def _format_token(token: str) -> str:
+    if token and _SAFE_TOKEN_RE.fullmatch(token):
+        return token
+
+    for quote in ('"', "'", "`"):
+        if quote not in token:
+            return f"{quote}{token}{quote}"
+
+    raise ValueError(f"Cannot format token containing all quote types: {token!r}")
