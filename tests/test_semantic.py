@@ -672,7 +672,7 @@ def test_duplicate_mixin_reference_is_ignored_without_error(tmp_path: Path) -> N
         }
         """,
     )
-    _write(script, '!include types.krpg\nsay ok\n')
+    _write(script, "!include types.krpg\nsay ok\n")
 
     compile_project(script)
 
@@ -698,7 +698,7 @@ def test_indirect_mixin_cycle_is_detected(tmp_path: Path) -> None:
         }
         """,
     )
-    _write(script, '!include types.krpg\n')
+    _write(script, "!include types.krpg\n")
 
     with pytest.raises(SemanticError, match="Circular mixin reference"):
         compile_project(script)

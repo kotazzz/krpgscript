@@ -26,7 +26,7 @@ def test_bool_from_numeric_literals(tmp_path: Path) -> None:
         off bool
         """,
     )
-    _write(script, '!include types.krpg\nflag 1\noff 0\n')
+    _write(script, "!include types.krpg\nflag 1\noff 0\n")
 
     project = compile_project(script)
     flag = project.root.get("flag", command=True, section=False)
@@ -42,7 +42,7 @@ def test_float_accepts_integer_input(tmp_path: Path) -> None:
     script = tmp_path / "main.krpg"
 
     _write(schema, "root { speed }\nspeed float\n")
-    _write(script, '!include types.krpg\nspeed 10\n')
+    _write(script, "!include types.krpg\nspeed 10\n")
 
     project = compile_project(script)
     speed = project.root.get("speed", command=True, section=False)
@@ -55,7 +55,7 @@ def test_untyped_vararg_keeps_everything_as_string(tmp_path: Path) -> None:
     script = tmp_path / "main.krpg"
 
     _write(schema, "root { print }\nprint ...\n")
-    _write(script, '!include types.krpg\nprint 123 True 1.2\n')
+    _write(script, "!include types.krpg\nprint 123 True 1.2\n")
 
     project = compile_project(script)
     command = project.root.get("print", command=True, section=False)
@@ -95,7 +95,7 @@ def test_int_and_float_boundary_values_are_valid(tmp_path: Path) -> None:
     )
     _write(
         script,
-        '!include types.krpg\nage_min 0\nage_max 100\nspeed_min 0\nspeed_max 10\n',
+        "!include types.krpg\nage_min 0\nage_max 100\nspeed_min 0\nspeed_max 10\n",
     )
 
     project = compile_project(script)

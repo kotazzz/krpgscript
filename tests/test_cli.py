@@ -173,3 +173,65 @@ def test_check_fails_when_import_cycle_detected(tmp_path: Path, capsys) -> None:
     captured = capsys.readouterr()
     assert exit_code == 1
     assert "SemanticError: Circular !import detected" in captured.err
+
+
+def test_tree_prints_structure(tmp_path: Path, capsys) -> None:
+    script = tmp_path / "story.krpg"
+    script.write_text("game {\n  title demo\n}\n", encoding="utf-8")
+
+    exit_code = run(["tree", str(script)])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert str(script) in captured.out
+    assert "`- game" in captured.out
+    assert "`- title demo" in captured.out
+
+
+def test_tree_semantic_prints_type_annotations(tmp_path: Path, capsys) -> None:
+    schema = tmp_path / "types.krpg.d"
+    script = tmp_path / "main.krpg"
+
+    schema.write_text(
+        "\n".join(
+            [
+                "root {",
+                "    item",
+                "    type",
+                "}",
+                "item string",
+                "type enum:SOME,ANOTHER",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    script.write_text(
+        "\n".join(
+            [
+                '!include "types.krpg.d"',
+                "item potion",
+                "type SOME",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    exit_code = run(["tree", "-semantic", str(script)])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert "item potion + string" in captured.out
+    assert "type SOME + enum:SOME,ANOTHER" in captured.out
+
+
+def test_tree_collapses_long_strings(tmp_path: Path, capsys) -> None:
+    script = tmp_path / "story.krpg"
+    script.write_text("say AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n", encoding="utf-8")
+
+    exit_code = run(["tree", str(script)])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert "say AAA...AAA" in captured.out
