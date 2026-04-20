@@ -68,7 +68,7 @@ scenarios {
 
 items {
     # Предметы: имя "Название" "Описание" { свойства }
-    item*... string string {
+    item*... string string string {
         slot_type? enum:WEAPON,ARMOR,TROUSERS
         stack? int:0:128
     }
@@ -76,10 +76,10 @@ items {
 
 npcs {
     # NPC: имя "Имя" "Описание" { стадии }
-    npc*... string string {
+    npc*... string string string {
         stage?... {
             # Экшен: имя "Название" { логика }
-            action*... string string {
+            action*... string string string {
                 :action_body
             }
         }
@@ -87,11 +87,11 @@ npcs {
 }
 
 locations {
-    location*... string string {
+    location*... string string string {
         item?... string int?
         npc?... string
         stage?... {
-            action*... string string {
+            action*... string string string {
                 :action_body
             }
         }
@@ -103,7 +103,7 @@ locations {
 }
 
 quests {
-    quest*... string string {
+    quest*... string string string {
         # Стадия квеста: "Название" { цели }
         quest_stage*... string {
             goal... enum:PICKUP,WEAR,VISIT,TALK,FREEZE ...

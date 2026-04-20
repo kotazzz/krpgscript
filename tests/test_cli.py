@@ -237,7 +237,7 @@ def test_tree_semantic_prints_section_child_signatures(tmp_path: Path, capsys) -
                 "    items",
                 "}",
                 "items {",
-                "    item*... string string {",
+                "    item*... string string string {",
                 "        slot_type?... enum:WEAPON,ARMOR,TROUSERS",
                 "        stack?... int:0:128",
                 "    }",
@@ -265,7 +265,7 @@ def test_tree_semantic_prints_section_child_signatures(tmp_path: Path, capsys) -
     captured = capsys.readouterr()
     assert exit_code == 0
     assert "└── items" in captured.out
-    assert "⟶ item*... string string {}" in captured.out
+    assert "⟶ item*... string string string {}" in captured.out
     assert "└── blade knife desc {} (string string)" in captured.out
     assert "⟶ slot_type?... enum:WEAPON,ARMOR,TROUSERS" in captured.out
     assert "⟶ stack?... int:0:128" in captured.out
@@ -306,3 +306,39 @@ def test_tree_quotes_empty_and_spaced_string_args_and_marks_empty_section(
     assert 'say "hello world"' in captured.out
     assert 'say ""' in captured.out
     assert "void {}" in captured.out
+
+
+def test_defs_prints_loaded_definitions(tmp_path: Path, capsys) -> None:
+    schema = tmp_path / "types.krpg.d"
+    script = tmp_path / "main.krpg"
+
+    schema.write_text(
+        "\n".join(
+            [
+                "root {",
+                "    items",
+                "}",
+                "items {",
+                "    item*... string string string {",
+                "        slot_type?... enum:WEAPON,ARMOR,TROUSERS",
+                "        stack?... int:0:128",
+                "    }",
+                "}",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    script.write_text('!include "types.krpg.d"\n', encoding="utf-8")
+
+    exit_code = run(["defs", str(script)])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert str(script) in captured.out
+    assert "[root]" in captured.out
+    assert "[items]" in captured.out
+    assert "[items.item]" in captured.out
+    assert "item*... string string string {}" in captured.out
+    assert "slot_type?... enum:WEAPON,ARMOR,TROUSERS" in captured.out
+    assert "stack?... int:0:128" in captured.out

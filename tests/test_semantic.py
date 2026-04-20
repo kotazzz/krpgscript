@@ -131,6 +131,38 @@ def test_anonymous_section_uses_identifier_when_needed(tmp_path: Path) -> None:
     assert stack.args[0] == 3
 
 
+def test_anonymous_section_rejects_extra_args_after_identifier(tmp_path: Path) -> None:
+    schema = tmp_path / "types.krpg"
+    script = tmp_path / "main.krpg"
+
+    _write(
+        schema,
+        """
+        root {
+            items
+        }
+        items {
+            item*... string string string {
+            }
+        }
+        """,
+    )
+
+    _write(
+        script,
+        """
+        !include types.krpg
+        items {
+            sword Sword Desc ERROR {
+            }
+        }
+        """,
+    )
+
+    with pytest.raises(SemanticError, match="Too many arguments for node"):
+        compile_project(script)
+
+
 def test_real_bs_script_is_semantically_valid_and_typed() -> None:
     script = Path("examples/bs/main.krpg")
 
@@ -568,8 +600,8 @@ def test_deep_scope_group_resolution(tmp_path: Path) -> None:
             say
         }
         root {
-            quest*... string {
-                step*... string {
+            quest*... string string {
+                step*... string string {
                     :group
                 }
             }
@@ -733,7 +765,7 @@ def test_nested_required_children_are_enforced(tmp_path: Path) -> None:
         }
         action string
         npcs {
-            npc*... string string {
+            npc*... string string string {
                 action...
             }
         }

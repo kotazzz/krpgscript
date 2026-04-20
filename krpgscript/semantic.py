@@ -288,8 +288,8 @@ def _annotation_arg_types(
     *,
     consume_name_as_first_arg: bool,
 ) -> tuple[ArgumentDef, ...]:
-    del consume_name_as_first_arg
-    return tuple(node_def.args)
+    args = node_def.args[1:] if consume_name_as_first_arg and node_def.args else node_def.args
+    return tuple(args)
 
 
 def _format_argument_type(argument: ArgumentDef) -> str:
@@ -370,6 +370,13 @@ def compile_project(entry_file: Path) -> SemanticProject:
     root = _load_script(entry_file.expanduser().resolve(), context)
     validate_tree(root, context.schema_registry)
     return SemanticProject(root=root, schema_registry=dict(context.schema_registry))
+
+
+def load_project_schema(entry_file: Path) -> dict[str, NodeDef]:
+    """Load and return schema registry without validating script tree."""
+    context = _LinkContext()
+    _load_script(entry_file.expanduser().resolve(), context)
+    return dict(context.schema_registry)
 
 
 def _load_script(path: Path, context: _LinkContext) -> Section:
@@ -1036,6 +1043,18 @@ def _coerce_node_args(
         if apply:
             node.content = [node.name, *coerced]
         return coerced
+
+    if isinstance(node_def, SectionDef):
+        # For anonymous section rules, identifier must be consumed as the first schema arg.
+        coerced_named = _coerce_arguments(
+            [node.name, *raw_args],
+            node_def.args,
+            location=node.location,
+        )
+        final = coerced_named[1:]
+        if apply:
+            node.content = [node.name, *final]
+        return final
 
     # Anonymous matching supports both styles:
     # 1) schema args exclude identifier (use raw args)

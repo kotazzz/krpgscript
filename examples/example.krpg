@@ -1,0 +1,10 @@
+!include example.krpg.d
+
+items {
+    sword Sword Desc ERROR {}
+}
+actions {
+    menu "Hello" {
+        option "Option 1" {}
+    }
+}

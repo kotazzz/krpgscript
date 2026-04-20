@@ -21,12 +21,17 @@ from krpgscript.parser import (
 )
 from krpgscript.semantic import (
     ArgumentDef,
+    ChildRule,
+    CommandDef,
+    NodeDef,
+    SectionDef,
     SemanticAnnotation,
     SemanticError,
     ValueType,
     build_semantic_annotations,
     compile_project,
     format_semantic_traceback,
+    load_project_schema,
 )
 
 _SCRIPT_SUFFIX = ".krpg"
@@ -89,6 +94,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="disable ANSI color output",
     )
 
+    defs_parser = subparsers.add_parser("defs", help="print loaded KRPG schema definitions")
+    defs_parser.add_argument(
+        "paths",
+        nargs="+",
+        help="source file, directory, or glob pattern to inspect",
+    )
+
     return parser
 
 
@@ -110,6 +122,9 @@ def run(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "tree":
         return _run_tree(paths, args.semantic, no_color=args.no_color)
+
+    if args.command == "defs":
+        return _run_defs(paths)
 
     parser.exit(2, "Unknown command\n")
     return 2
@@ -240,6 +255,167 @@ def _run_tree(paths: list[Path], semantic: bool, *, no_color: bool) -> int:
 
     print("\n\n".join(rendered))
     return 0
+
+
+def _run_defs(paths: list[Path]) -> int:
+    errors: list[str] = []
+    rendered: list[str] = []
+
+    for path in paths:
+        try:
+            registry = load_project_schema(path)
+        except (OSError, ParseError, SemanticError, ValueError) as error:
+            if isinstance(error, ParseError):
+                errors.append(format_traceback(error))
+            elif isinstance(error, SemanticError):
+                errors.append(format_semantic_traceback(error))
+            else:
+                errors.append(f"{path}: {error}")
+            continue
+
+        lines = [str(path)]
+        lines.extend(_render_loaded_definitions(registry))
+        rendered.append("\n".join(lines))
+
+    if errors:
+        for error in errors:
+            print(error, file=sys.stderr)
+        return 1
+
+    print("\n\n".join(rendered))
+    return 0
+
+
+def _render_loaded_definitions(registry: dict[str, NodeDef]) -> list[str]:
+    if not registry:
+        return ["<no schema definitions loaded>"]
+
+    lines: list[str] = []
+    definitions = _collect_all_definitions(registry)
+
+    for index, (label, node_def) in enumerate(definitions):
+        lines.extend(_render_definition_block(label, node_def, registry=registry))
+        if index != len(definitions) - 1:
+            lines.append("")
+
+    return lines
+
+
+def _collect_all_definitions(registry: dict[str, NodeDef]) -> list[tuple[str, NodeDef]]:
+    seen: set[int] = set()
+    collected: list[tuple[str, NodeDef]] = []
+
+    def visit(label: str, node_def: NodeDef) -> None:
+        identity = id(node_def)
+        if identity in seen:
+            return
+        seen.add(identity)
+        collected.append((label, node_def))
+
+        if isinstance(node_def, SectionDef):
+            for local_name in sorted(node_def.local_scope):
+                visit(f"{label}.{local_name}", node_def.local_scope[local_name])
+
+    for name in sorted(registry):
+        visit(name, registry[name])
+
+    return collected
+
+
+def _render_definition_block(
+    label: str,
+    node_def: NodeDef,
+    *,
+    registry: dict[str, NodeDef],
+) -> list[str]:
+    header = f"[{label}]"
+    signature = _format_definition_signature(node_def)
+
+    if isinstance(node_def, CommandDef):
+        return [header, signature]
+
+    if not isinstance(node_def, SectionDef):
+        return [header, signature]
+
+    lines = [header, f"{signature} {{"]
+    for rule in node_def.allowed_children:
+        lines.append(
+            f"    {_format_child_rule_signature(rule, node_def=node_def, registry=registry)}"
+        )
+    lines.append("}")
+    return lines
+
+
+def _format_definition_signature(node_def: NodeDef) -> str:
+    name = _apply_name_modifiers(
+        node_def.name,
+        is_anonymous=node_def.is_anonymous,
+        is_optional=node_def.is_optional,
+        is_repeatable=node_def.is_repeatable,
+    )
+    args = " ".join(_describe_argument_type(argument) for argument in node_def.args)
+    if args:
+        return f"{name} {args}"
+    return name
+
+
+def _format_child_rule_signature(
+    rule: ChildRule,
+    *,
+    node_def: SectionDef,
+    registry: dict[str, NodeDef],
+) -> str:
+    if rule.is_mixin:
+        return f":{rule.name}"
+
+    name = _apply_name_modifiers(
+        rule.name,
+        is_anonymous=rule.is_anonymous,
+        is_optional=rule.is_optional,
+        is_repeatable=rule.is_repeatable,
+    )
+
+    target = _resolve_child_rule_target(rule, node_def=node_def, registry=registry)
+    if target is None:
+        return name
+
+    args = " ".join(_describe_argument_type(argument) for argument in target.args)
+    section_tail = " {}" if isinstance(target, SectionDef) else ""
+    if args:
+        return f"{name} {args}{section_tail}"
+    return f"{name}{section_tail}"
+
+
+def _resolve_child_rule_target(
+    rule: ChildRule,
+    *,
+    node_def: SectionDef,
+    registry: dict[str, NodeDef],
+) -> NodeDef | None:
+    if rule.node_def is not None:
+        return rule.node_def
+
+    if rule.name in node_def.local_scope:
+        return node_def.local_scope[rule.name]
+
+    return registry.get(rule.name)
+
+
+def _apply_name_modifiers(
+    name: str,
+    *,
+    is_anonymous: bool,
+    is_optional: bool,
+    is_repeatable: bool,
+) -> str:
+    result = name
+    if is_anonymous:
+        result += "*"
+    if is_optional:
+        result += "?"
+    if is_repeatable:
+        result += "..."
+    return result
 
 
 def _render_tree_lines(
