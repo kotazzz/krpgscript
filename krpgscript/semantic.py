@@ -141,6 +141,7 @@ class SemanticProject:
 class _LinkContext:
     schema_registry: dict[str, NodeDef] = field(default_factory=dict)
     schema_files: set[Path] = field(default_factory=set)
+    schema_stack: list[Path] = field(default_factory=list)
     script_stack: list[Path] = field(default_factory=list)
 
 
@@ -244,31 +245,64 @@ def _resolve_import_target(import_command: Command, *, base_file: Path) -> Path:
 
 
 def _load_schema(path: Path, context: _LinkContext) -> None:
+    if path in context.schema_stack:
+        cycle = [*context.schema_stack, path]
+        raise SemanticError(
+            f"Circular schema import detected: {' -> '.join(str(item) for item in cycle)}",
+            hint="Break the import cycle by removing one recursive schema directive.",
+        )
+
     if path in context.schema_files:
         return
 
+    context.schema_stack.append(path)
     try:
-        source = path.read_text(encoding="utf-8")
-    except OSError as error:
-        raise SemanticError(f"Cannot read schema file: {path}", hint=str(error)) from error
+        try:
+            source = path.read_text(encoding="utf-8")
+        except OSError as error:
+            raise SemanticError(f"Cannot read schema file: {path}", hint=str(error)) from error
 
-    try:
-        root = parse_text(source, source_name=str(path))
-    except ParseError:
-        raise
+        try:
+            root = parse_text(source, source_name=str(path))
+        except ParseError:
+            raise
 
-    compiled = compile_schema(root)
-    # Last import wins by design.
-    context.schema_registry.update(compiled)
-    context.schema_files.add(path)
+        filtered_children: list[Section | Command] = []
+        for child in root.children:
+            if isinstance(child, Command) and child.name in {"!import", "!include"}:
+                target = _resolve_import_target(child, base_file=path)
+                if target.suffix == ".krpg":
+                    raise SemanticError(
+                        f"Schema file cannot import script file: {target.name}",
+                        traceback=_node_traceback(child),
+                        hint="Use schema imports only for `.krpgd`/`.krpg` schema files.",
+                    )
+                _load_schema(target, context)
+                continue
+            filtered_children.append(child)
+
+        root.children = filtered_children
+
+        compiled = compile_schema(root)
+        # Last import wins by design.
+        context.schema_registry.update(compiled)
+        context.schema_files.add(path)
+    finally:
+        context.schema_stack.pop()
 
 
 def compile_schema(root: Section) -> dict[str, NodeDef]:
     """Compile parsed `.krpgd` AST into a schema registry."""
     registry: dict[str, NodeDef] = {}
+    seen_root = 0
     for child in root.children:
         definition = _compile_node_definition(child)
+        if definition.name == "root":
+            seen_root += 1
         registry[definition.name] = definition
+
+    if seen_root > 1:
+        raise SemanticError("Schema cannot define `root` more than once")
 
     _validate_root_schema(registry)
     return registry
@@ -308,9 +342,7 @@ def _compile_node_definition(node: Section | Command) -> NodeDef:
         if isinstance(child, Command) and len(child.content) == 1:
             child_name = child.name or ""
             if child_name.startswith(":"):
-                section.allowed_children.append(
-                    ChildRule(name=child_name[1:], is_mixin=True)
-                )
+                section.allowed_children.append(ChildRule(name=child_name[1:], is_mixin=True))
                 continue
 
             rule_name, rule_anonymous, rule_optional, rule_repeatable, is_wildcard_rule = (
@@ -412,9 +444,13 @@ def _parse_argument(token: str) -> ArgumentDef:
         raw = raw[:-1]
 
     if raw.startswith("enum:"):
-        members = tuple(value for value in raw[len("enum:") :].split(",") if value)
-        if not members:
+        raw_members = raw[len("enum:") :].split(",")
+        if not raw_members or all(not value.strip() for value in raw_members):
             raise SemanticError("Enum argument must define at least one value")
+        members_list = [value.strip() for value in raw_members]
+        if any(not value for value in members_list):
+            raise SemanticError("Enum argument contains an empty value")
+        members = tuple(members_list)
         return ArgumentDef(
             value_type=ValueType.ENUM,
             is_optional=is_optional,
@@ -490,6 +526,7 @@ def _validate_argument_order(args: list[ArgumentDef], *, node: Section | Command
 
         if arg.is_vararg:
             seen_vararg = True
+            continue
 
         if arg.is_optional:
             seen_optional = True
@@ -593,7 +630,12 @@ def _validate_section_children(
                 break
 
             use_anonymous_name = False
-            if matched_rule is None and anonymous_rule is not None and anonymous_index is not None:
+            if (
+                matched_rule is None
+                and not candidates
+                and anonymous_rule is not None
+                and anonymous_index is not None
+            ):
                 try:
                     candidate_def = _resolve_rule_definition(
                         anonymous_rule,
@@ -681,10 +723,12 @@ def _expand_child_rules(
     *,
     scope_stack: list[dict[str, NodeDef]],
     registry: dict[str, NodeDef],
-    _seen_mixins: set[str] | None = None,
+    _active_mixins: set[str] | None = None,
+    _expanded_mixins: set[str] | None = None,
 ) -> list[ChildRule]:
     rules: list[ChildRule] = []
-    seen_mixins = _seen_mixins or set()
+    active_mixins = _active_mixins or set()
+    expanded_mixins = _expanded_mixins or set()
 
     for rule in section_def.allowed_children:
         if not rule.is_mixin:
@@ -692,8 +736,10 @@ def _expand_child_rules(
             continue
 
         mixin_name = rule.name
-        if mixin_name in seen_mixins:
+        if mixin_name in active_mixins:
             raise SemanticError(f"Circular mixin reference detected: :{mixin_name}")
+        if mixin_name in expanded_mixins:
+            continue
 
         mixin_def = _resolve_def_in_scopes(
             mixin_name,
@@ -708,9 +754,11 @@ def _expand_child_rules(
             mixin_def,
             scope_stack=scope_stack,
             registry=registry,
-            _seen_mixins={*seen_mixins, mixin_name},
+            _active_mixins={*active_mixins, mixin_name},
+            _expanded_mixins={*expanded_mixins, mixin_name},
         )
         rules.extend(expanded)
+        expanded_mixins.add(mixin_name)
 
     return rules
 
