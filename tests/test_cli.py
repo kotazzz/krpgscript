@@ -179,13 +179,13 @@ def test_tree_prints_structure(tmp_path: Path, capsys) -> None:
     script = tmp_path / "story.krpg"
     script.write_text("game {\n  title demo\n}\n", encoding="utf-8")
 
-    exit_code = run(["tree", str(script)])
+    exit_code = run(["tree", "--no-color", str(script)])
 
     captured = capsys.readouterr()
     assert exit_code == 0
     assert str(script) in captured.out
-    assert "`- game" in captured.out
-    assert "`- title demo" in captured.out
+    assert "└── game" in captured.out
+    assert "└── title demo" in captured.out
 
 
 def test_tree_semantic_prints_type_annotations(tmp_path: Path, capsys) -> None:
@@ -218,20 +218,91 @@ def test_tree_semantic_prints_type_annotations(tmp_path: Path, capsys) -> None:
         encoding="utf-8",
     )
 
-    exit_code = run(["tree", "-semantic", str(script)])
+    exit_code = run(["tree", "-semantic", "--no-color", str(script)])
 
     captured = capsys.readouterr()
     assert exit_code == 0
-    assert "item potion + string" in captured.out
-    assert "type SOME + enum:SOME,ANOTHER" in captured.out
+    assert "├── item potion (string)" in captured.out
+    assert "└── type SOME (enum:SOME,ANOTHER)" in captured.out
+
+
+def test_tree_semantic_prints_section_child_signatures(tmp_path: Path, capsys) -> None:
+    schema = tmp_path / "types.krpg.d"
+    script = tmp_path / "main.krpg"
+
+    schema.write_text(
+        "\n".join(
+            [
+                "root {",
+                "    items",
+                "}",
+                "items {",
+                "    item*... string string {",
+                "        slot_type?... enum:WEAPON,ARMOR,TROUSERS",
+                "        stack?... int:0:128",
+                "    }",
+                "}",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    script.write_text(
+        "\n".join(
+            [
+                '!include "types.krpg.d"',
+                "items {",
+                "    blade knife desc {}",
+                "}",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    exit_code = run(["tree", "-semantic", "--no-color", str(script)])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert "└── items" in captured.out
+    assert "⟶ item*... string string {}" in captured.out
+    assert "└── blade knife desc {} (string string)" in captured.out
+    assert "⟶ slot_type?... enum:WEAPON,ARMOR,TROUSERS" in captured.out
+    assert "⟶ stack?... int:0:128" in captured.out
 
 
 def test_tree_collapses_long_strings(tmp_path: Path, capsys) -> None:
     script = tmp_path / "story.krpg"
     script.write_text("say AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n", encoding="utf-8")
 
-    exit_code = run(["tree", str(script)])
+    exit_code = run(["tree", "--no-color", str(script)])
 
     captured = capsys.readouterr()
     assert exit_code == 0
-    assert "say AAA...AAA" in captured.out
+    assert "say AAAAAAAA...AAAAAAAA" in captured.out
+
+
+def test_tree_quotes_empty_and_spaced_string_args_and_marks_empty_section(
+    tmp_path: Path,
+    capsys,
+) -> None:
+    script = tmp_path / "story.krpg"
+    script.write_text(
+        "\n".join(
+            [
+                'say "hello world"',
+                'say ""',
+                "void {}",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    exit_code = run(["tree", "--no-color", str(script)])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert 'say "hello world"' in captured.out
+    assert 'say ""' in captured.out
+    assert "void {}" in captured.out

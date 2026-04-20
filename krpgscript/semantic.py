@@ -137,10 +137,18 @@ class SemanticProject:
     schema_registry: dict[str, NodeDef] = field(default_factory=dict)
 
 
+@dataclass(slots=True, frozen=True)
+class SemanticAnnotation:
+    """Renderable semantic details for one runtime AST node."""
+
+    arg_types: tuple[ArgumentDef, ...] = ()
+    children: tuple[str, ...] = ()
+
+
 def build_semantic_annotations(
     root: Section,
     schema_registry: dict[str, NodeDef],
-) -> dict[int, str]:
+) -> dict[int, SemanticAnnotation]:
     """Build per-node argument type annotations for a validated tree.
 
     Returns a mapping keyed by ``id(node)`` with values such as
@@ -150,7 +158,7 @@ def build_semantic_annotations(
     if root_def is None:
         return {}
 
-    annotations: dict[int, str] = {}
+    annotations: dict[int, SemanticAnnotation] = {}
     scope_stack: list[dict[str, NodeDef]] = [schema_registry]
     _collect_annotations(
         root,
@@ -168,7 +176,7 @@ def _collect_annotations(
     *,
     scope_stack: list[dict[str, NodeDef]],
     registry: dict[str, NodeDef],
-    annotations: dict[int, str],
+    annotations: dict[int, SemanticAnnotation],
 ) -> None:
     scope_stack.append(section_def.local_scope)
     try:
@@ -243,11 +251,25 @@ def _collect_annotations(
             if selected_def is None:
                 continue
 
-            annotation = _format_annotation(
-                selected_def, consume_name_as_first_arg=use_anonymous_name
+            arg_types = _annotation_arg_types(
+                selected_def,
+                consume_name_as_first_arg=use_anonymous_name,
             )
-            if annotation:
-                annotations[id(child)] = annotation
+            child_annotations: tuple[str, ...] = ()
+            if isinstance(selected_def, SectionDef):
+                child_annotations = tuple(
+                    _format_child_rule_annotations(
+                        selected_def,
+                        scope_stack=scope_stack,
+                        registry=registry,
+                    )
+                )
+
+            if arg_types or child_annotations:
+                annotations[id(child)] = SemanticAnnotation(
+                    arg_types=arg_types,
+                    children=child_annotations,
+                )
 
             if isinstance(child, Section) and isinstance(selected_def, SectionDef):
                 _collect_annotations(
@@ -261,9 +283,13 @@ def _collect_annotations(
         scope_stack.pop()
 
 
-def _format_annotation(node_def: NodeDef, *, consume_name_as_first_arg: bool) -> str:
-    args = node_def.args[1:] if consume_name_as_first_arg and node_def.args else node_def.args
-    return " ".join(_format_argument_type(arg) for arg in args)
+def _annotation_arg_types(
+    node_def: NodeDef,
+    *,
+    consume_name_as_first_arg: bool,
+) -> tuple[ArgumentDef, ...]:
+    del consume_name_as_first_arg
+    return tuple(node_def.args)
 
 
 def _format_argument_type(argument: ArgumentDef) -> str:
@@ -289,6 +315,45 @@ def _format_argument_type(argument: ArgumentDef) -> str:
     if argument.is_vararg:
         base += "..."
     return base
+
+
+def _format_child_rule_annotations(
+    section_def: SectionDef,
+    *,
+    scope_stack: list[dict[str, NodeDef]],
+    registry: dict[str, NodeDef],
+) -> list[str]:
+    scope_stack.append(section_def.local_scope)
+    try:
+        child_rules = _expand_child_rules(section_def, scope_stack=scope_stack, registry=registry)
+        lines: list[str] = []
+        for rule in child_rules:
+            node_def = _resolve_rule_definition(
+                rule,
+                scope_stack=scope_stack,
+                registry=registry,
+                location=section_def.location,
+            )
+            lines.append(_format_child_rule_annotation(rule, node_def))
+        return lines
+    finally:
+        scope_stack.pop()
+
+
+def _format_child_rule_annotation(rule: ChildRule, node_def: NodeDef) -> str:
+    name = rule.name
+    if rule.is_anonymous:
+        name += "*"
+    if rule.is_optional:
+        name += "?"
+    if rule.is_repeatable:
+        name += "..."
+
+    args = " ".join(_format_argument_type(arg) for arg in node_def.args)
+    body = " {}" if isinstance(node_def, SectionDef) else ""
+    if args:
+        return f"{name} {args}{body}"
+    return f"{name}{body}"
 
 
 @dataclass(slots=True)

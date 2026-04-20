@@ -7,6 +7,7 @@ import glob
 import json
 import sys
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from krpgscript.parser import (
@@ -19,7 +20,10 @@ from krpgscript.parser import (
     parse_text,
 )
 from krpgscript.semantic import (
+    ArgumentDef,
+    SemanticAnnotation,
     SemanticError,
+    ValueType,
     build_semantic_annotations,
     compile_project,
     format_semantic_traceback,
@@ -27,7 +31,17 @@ from krpgscript.semantic import (
 
 _SCRIPT_SUFFIX = ".krpg"
 _TREE_TOKEN_COLLAPSE_THRESHOLD = 24
-_TREE_TOKEN_EDGE = 3
+_TREE_TOKEN_EDGE = 8
+
+_ANSI_RESET = "\033[0m"
+_ANSI_DARK_GRAY = "\033[90m"
+_ANSI_NAME = "\033[38;5;205m"
+_ANSI_STRING = "\033[38;5;39m"
+_ANSI_QUOTED_STRING = "\033[38;5;48m"
+_ANSI_INT = "\033[38;5;221m"
+_ANSI_FLOAT = "\033[38;5;213m"
+_ANSI_BOOL = "\033[38;5;51m"
+_ANSI_ENUM = _ANSI_INT
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -69,6 +83,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="include semantic argument type annotations",
     )
+    tree_parser.add_argument(
+        "--no-color",
+        action="store_true",
+        help="disable ANSI color output",
+    )
 
     return parser
 
@@ -90,7 +109,7 @@ def run(argv: Sequence[str] | None = None) -> int:
         return _run_json(paths, args.output)
 
     if args.command == "tree":
-        return _run_tree(paths, args.semantic)
+        return _run_tree(paths, args.semantic, no_color=args.no_color)
 
     parser.exit(2, "Unknown command\n")
     return 2
@@ -187,7 +206,7 @@ def _run_json(paths: list[Path], output: Path | None) -> int:
     return 0
 
 
-def _run_tree(paths: list[Path], semantic: bool) -> int:
+def _run_tree(paths: list[Path], semantic: bool, *, no_color: bool) -> int:
     errors: list[str] = []
     rendered: list[str] = []
 
@@ -211,7 +230,7 @@ def _run_tree(paths: list[Path], semantic: bool) -> int:
             continue
 
         lines = [str(path)]
-        lines.extend(_render_tree_lines(root, annotations=annotations))
+        lines.extend(_render_tree_lines(root, annotations=annotations, use_color=not no_color))
         rendered.append("\n".join(lines))
 
     if errors:
@@ -223,12 +242,25 @@ def _run_tree(paths: list[Path], semantic: bool) -> int:
     return 0
 
 
-def _render_tree_lines(root: Section, *, annotations: dict[int, str]) -> list[str]:
+def _render_tree_lines(
+    root: Section,
+    *,
+    annotations: dict[int, SemanticAnnotation],
+    use_color: bool,
+) -> list[str]:
     lines: list[str] = []
     children = root.children
     for index, child in enumerate(children):
         is_last = index == len(children) - 1
-        lines.extend(_render_node_lines(child, prefix="", is_last=is_last, annotations=annotations))
+        lines.extend(
+            _render_node_lines(
+                child,
+                prefix="",
+                is_last=is_last,
+                annotations=annotations,
+                use_color=use_color,
+            )
+        )
     return lines
 
 
@@ -237,13 +269,32 @@ def _render_node_lines(
     *,
     prefix: str,
     is_last: bool,
-    annotations: dict[int, str],
+    annotations: dict[int, SemanticAnnotation],
+    use_color: bool,
 ) -> list[str]:
-    branch = "`- " if is_last else "|- "
-    lines = [f"{prefix}{branch}{_node_label(node, annotations=annotations)}"]
+    branch = "└── " if is_last else "├── "
+    branch_prefix = _tree_segment(prefix + branch, use_color=use_color)
+    lines = [f"{branch_prefix}{_node_label(node, annotations=annotations, use_color=use_color)}"]
+
+    annotation = annotations.get(id(node))
+    if annotation:
+        semantic_prefix = _tree_segment(
+            prefix + ("    " if is_last else "│   "), use_color=use_color
+        )
+        if annotation.arg_types:
+            suffix = _format_semantic_suffix(annotation.arg_types, use_color=use_color)
+            lines[0] = f"{lines[0]} {suffix}"
+
+        child_lines = _limit_child_annotations(annotation.children)
+        for child_annotation in child_lines.annotations:
+            semantic_label = _tree_segment(f"⟶ {child_annotation}", use_color=use_color)
+            lines.append(f"{semantic_prefix}{semantic_label}")
+        if child_lines.remaining > 0:
+            summary = f"⟶ {child_lines.first} and {child_lines.remaining} others..."
+            lines.append(f"{semantic_prefix}{_tree_segment(summary, use_color=use_color)}")
 
     if isinstance(node, Section) and node.children:
-        child_prefix = f"{prefix}{'   ' if is_last else '|  '}"
+        child_prefix = f"{prefix}{'    ' if is_last else '│   '}"
         for index, child in enumerate(node.children):
             child_is_last = index == len(node.children) - 1
             lines.extend(
@@ -252,25 +303,154 @@ def _render_node_lines(
                     prefix=child_prefix,
                     is_last=child_is_last,
                     annotations=annotations,
+                    use_color=use_color,
                 )
             )
 
     return lines
 
 
-def _node_label(node: Section | Command, *, annotations: dict[int, str]) -> str:
-    raw = " ".join(_collapse_tree_token(str(token)) for token in node.content)
-    label = raw or "<root>"
+def _node_label(
+    node: Section | Command,
+    *,
+    annotations: dict[int, SemanticAnnotation],
+    use_color: bool,
+) -> str:
+    if not node.content:
+        return _colorize("<root>", _ANSI_NAME, use_color=use_color)
+
     annotation = annotations.get(id(node))
-    if annotation:
-        return f"{label} + {annotation}"
+    arg_types = annotation.arg_types if annotation is not None else ()
+
+    name = _collapse_tree_token(str(node.content[0]))
+    parts = [_colorize(name, _ANSI_NAME, use_color=use_color)]
+    for index, token in enumerate(node.content[1:]):
+        arg_type = arg_types[index] if index < len(arg_types) else None
+        parts.append(_format_arg_token(str(token), use_color=use_color, arg_type=arg_type))
+
+    label = " ".join(parts)
+    if isinstance(node, Section) and not node.children:
+        label = f"{label} {_tree_segment('{}', use_color=use_color)}"
     return label
+
+
+def _format_arg_token(token: str, *, use_color: bool, arg_type: ArgumentDef | None = None) -> str:
+    collapsed = _collapse_tree_token(token)
+    if arg_type is not None:
+        if arg_type.value_type is ValueType.INT:
+            return _colorize(collapsed, _ANSI_INT, use_color=use_color)
+        if arg_type.value_type is ValueType.FLOAT:
+            return _colorize(collapsed, _ANSI_FLOAT, use_color=use_color)
+        if arg_type.value_type is ValueType.BOOL:
+            return _colorize(collapsed, _ANSI_BOOL, use_color=use_color)
+        if arg_type.value_type is ValueType.ENUM:
+            return _colorize(collapsed, _ANSI_ENUM, use_color=use_color)
+
+    if _is_int_token(token):
+        return _colorize(collapsed, _ANSI_INT, use_color=use_color)
+    if _is_float_token(token):
+        return _colorize(collapsed, _ANSI_FLOAT, use_color=use_color)
+    if _is_bool_token(token):
+        return _colorize(collapsed, _ANSI_BOOL, use_color=use_color)
+
+    text = collapsed
+    if not token or any(char.isspace() for char in token):
+        text = _quote_token(collapsed)
+        return _colorize(text, _ANSI_QUOTED_STRING, use_color=use_color)
+    return _colorize(text, _ANSI_STRING, use_color=use_color)
+
+
+def _quote_token(token: str) -> str:
+    for quote in ('"', "'", "`"):
+        if quote not in token:
+            return f"{quote}{token}{quote}"
+    return f'"{token}"'
+
+
+def _tree_segment(text: str, *, use_color: bool) -> str:
+    return _colorize(text, _ANSI_DARK_GRAY, use_color=use_color)
+
+
+def _colorize(text: str, color: str, *, use_color: bool) -> str:
+    if not use_color:
+        return text
+    return f"{color}{text}{_ANSI_RESET}"
 
 
 def _collapse_tree_token(token: str) -> str:
     if len(token) <= _TREE_TOKEN_COLLAPSE_THRESHOLD:
         return token
     return f"{token[:_TREE_TOKEN_EDGE]}...{token[-_TREE_TOKEN_EDGE:]}"
+
+
+def _is_int_token(token: str) -> bool:
+    if not token:
+        return False
+    if token[0] in {"+", "-"}:
+        return token[1:].isdigit()
+    return token.isdigit()
+
+
+def _is_float_token(token: str) -> bool:
+    if not token or token.count(".") != 1:
+        return False
+    try:
+        float(token)
+    except ValueError:
+        return False
+    return True
+
+
+def _is_bool_token(token: str) -> bool:
+    lowered = token.lower()
+    return lowered in {"true", "false"}
+
+
+def _format_semantic_suffix(arg_types: tuple[ArgumentDef, ...], *, use_color: bool) -> str:
+    text = "(" + " ".join(_describe_argument_type(argument) for argument in arg_types) + ")"
+    return _tree_segment(text, use_color=use_color)
+
+
+def _limit_child_annotations(children: tuple[str, ...]) -> _ChildAnnotationSlice:
+    if not children:
+        return _ChildAnnotationSlice((), "", 0)
+
+    shown = children[:3]
+    remaining = max(0, len(children) - len(shown))
+    first = shown[0] if shown else ""
+    return _ChildAnnotationSlice(shown, first, remaining)
+
+
+@dataclass(slots=True, frozen=True)
+class _ChildAnnotationSlice:
+    annotations: tuple[str, ...]
+    first: str
+    remaining: int
+
+
+def _describe_argument_type(argument: ArgumentDef) -> str:
+    if argument.value_type is ValueType.ENUM:
+        base = f"enum:{','.join(argument.enum_values)}"
+    elif (
+        argument.value_type is ValueType.INT
+        and argument.minimum is not None
+        and argument.maximum is not None
+    ):
+        base = f"int:{int(argument.minimum)}:{int(argument.maximum)}"
+    elif (
+        argument.value_type is ValueType.FLOAT
+        and argument.minimum is not None
+        and argument.maximum is not None
+    ):
+        base = f"float:{argument.minimum}:{argument.maximum}"
+    else:
+        base = argument.value_type.value
+
+    if argument.is_optional:
+        base += "?"
+    if argument.is_vararg:
+        base += "..."
+    return base
 
 
 def _resolve_paths(raw_paths: Sequence[str], parser: argparse.ArgumentParser) -> list[Path]:
