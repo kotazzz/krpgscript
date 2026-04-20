@@ -135,3 +135,41 @@ def test_check_prints_traceback_for_unclosed_section(tmp_path: Path, capsys) -> 
     assert "Traceback (most recent call last):" in captured.err
     assert f'File "{script_path}"' in captured.err
     assert "Add a closing `}`" in captured.err
+
+
+def test_check_resolves_imported_script(tmp_path: Path, capsys) -> None:
+    entry = tmp_path / "entry.krpg"
+    imported = tmp_path / "part.krpg"
+    imported.write_text("scene intro {\n  say hello\n}\n", encoding="utf-8")
+    entry.write_text('!import "part.krpg"\n', encoding="utf-8")
+
+    exit_code = run(["check", str(entry)])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert f"OK: {entry}" in captured.out
+
+
+def test_check_fails_when_import_target_is_missing(tmp_path: Path, capsys) -> None:
+    entry = tmp_path / "entry.krpg"
+    entry.write_text('!import "missing.krpg"\n', encoding="utf-8")
+
+    exit_code = run(["check", str(entry)])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "SemanticError: Imported file not found" in captured.err
+    assert "resolved relative to the file containing the directive" in captured.err
+
+
+def test_check_fails_when_import_cycle_detected(tmp_path: Path, capsys) -> None:
+    first = tmp_path / "first.krpg"
+    second = tmp_path / "second.krpg"
+    first.write_text('!import "second.krpg"\n', encoding="utf-8")
+    second.write_text('!import "first.krpg"\n', encoding="utf-8")
+
+    exit_code = run(["check", str(first)])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "SemanticError: Circular !import detected" in captured.err

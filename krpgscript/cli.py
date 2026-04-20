@@ -14,8 +14,8 @@ from krpgscript.parser import (
     format_text,
     format_traceback,
     node_to_dict,
-    parse_text,
 )
+from krpgscript.semantic import SemanticError, compile_project, format_semantic_traceback
 
 _SCRIPT_SUFFIX = ".krpg"
 
@@ -80,10 +80,12 @@ def _run_check(paths: list[Path]) -> int:
 
     for path in paths:
         try:
-            parse_text(path.read_text(encoding="utf-8"), source_name=str(path))
-        except (OSError, ParseError, ValueError) as error:
+            compile_project(path)
+        except (OSError, ParseError, SemanticError, ValueError) as error:
             if isinstance(error, ParseError):
                 errors.append(format_traceback(error))
+            elif isinstance(error, SemanticError):
+                errors.append(format_semantic_traceback(error))
             else:
                 errors.append(f"{path}: {error}")
             continue
@@ -130,11 +132,12 @@ def _run_json(paths: list[Path], output: Path | None) -> int:
 
     for path in paths:
         try:
-            source = path.read_text(encoding="utf-8")
-            root = parse_text(source, source_name=str(path))
-        except (OSError, ParseError, ValueError) as error:
+            root = compile_project(path).root
+        except (OSError, ParseError, SemanticError, ValueError) as error:
             if isinstance(error, ParseError):
                 errors.append(format_traceback(error))
+            elif isinstance(error, SemanticError):
+                errors.append(format_semantic_traceback(error))
             else:
                 errors.append(f"{path}: {error}")
             continue
