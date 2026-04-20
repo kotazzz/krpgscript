@@ -137,6 +137,160 @@ class SemanticProject:
     schema_registry: dict[str, NodeDef] = field(default_factory=dict)
 
 
+def build_semantic_annotations(
+    root: Section,
+    schema_registry: dict[str, NodeDef],
+) -> dict[int, str]:
+    """Build per-node argument type annotations for a validated tree.
+
+    Returns a mapping keyed by ``id(node)`` with values such as
+    ``"string"`` or ``"enum:ONE,TWO int?"``.
+    """
+    root_def = _resolve_root_definition(schema_registry)
+    if root_def is None:
+        return {}
+
+    annotations: dict[int, str] = {}
+    scope_stack: list[dict[str, NodeDef]] = [schema_registry]
+    _collect_annotations(
+        root,
+        root_def,
+        scope_stack=scope_stack,
+        registry=schema_registry,
+        annotations=annotations,
+    )
+    return annotations
+
+
+def _collect_annotations(
+    section_node: Section,
+    section_def: SectionDef,
+    *,
+    scope_stack: list[dict[str, NodeDef]],
+    registry: dict[str, NodeDef],
+    annotations: dict[int, str],
+) -> None:
+    scope_stack.append(section_def.local_scope)
+    try:
+        child_rules = _expand_child_rules(section_def, scope_stack=scope_stack, registry=registry)
+        exact_rules: dict[str, list[tuple[int, ChildRule]]] = {}
+        for index, rule in enumerate(child_rules):
+            if rule.is_anonymous:
+                continue
+            exact_rules.setdefault(rule.name, []).append((index, rule))
+
+        anonymous_rules = [rule for rule in child_rules if rule.is_anonymous]
+        anonymous_rule = anonymous_rules[0] if anonymous_rules else None
+
+        for child in section_node.children:
+            if child.name is None:
+                continue
+
+            selected_def: NodeDef | None = None
+            use_anonymous_name = False
+
+            candidates = exact_rules.get(child.name, [])
+            for _, candidate in candidates:
+                candidate_def = _resolve_rule_definition(
+                    candidate,
+                    scope_stack=scope_stack,
+                    registry=registry,
+                    location=child.location,
+                )
+                if isinstance(candidate_def, CommandDef) and isinstance(child, Section):
+                    continue
+                if isinstance(candidate_def, SectionDef) and isinstance(child, Command):
+                    continue
+
+                try:
+                    _coerce_node_args(
+                        child,
+                        candidate_def,
+                        consume_name_as_first_arg=False,
+                        apply=False,
+                    )
+                except SemanticError:
+                    continue
+
+                selected_def = candidate_def
+                break
+
+            if selected_def is None and not candidates and anonymous_rule is not None:
+                candidate_def = _resolve_rule_definition(
+                    anonymous_rule,
+                    scope_stack=scope_stack,
+                    registry=registry,
+                    location=child.location,
+                )
+                if isinstance(candidate_def, SectionDef) and isinstance(child, Command):
+                    candidate_def = None
+
+                if candidate_def is not None:
+                    try:
+                        _coerce_node_args(
+                            child,
+                            candidate_def,
+                            consume_name_as_first_arg=True,
+                            apply=False,
+                        )
+                    except SemanticError:
+                        candidate_def = None
+
+                if candidate_def is not None:
+                    selected_def = candidate_def
+                    use_anonymous_name = True
+
+            if selected_def is None:
+                continue
+
+            annotation = _format_annotation(
+                selected_def, consume_name_as_first_arg=use_anonymous_name
+            )
+            if annotation:
+                annotations[id(child)] = annotation
+
+            if isinstance(child, Section) and isinstance(selected_def, SectionDef):
+                _collect_annotations(
+                    child,
+                    selected_def,
+                    scope_stack=scope_stack,
+                    registry=registry,
+                    annotations=annotations,
+                )
+    finally:
+        scope_stack.pop()
+
+
+def _format_annotation(node_def: NodeDef, *, consume_name_as_first_arg: bool) -> str:
+    args = node_def.args[1:] if consume_name_as_first_arg and node_def.args else node_def.args
+    return " ".join(_format_argument_type(arg) for arg in args)
+
+
+def _format_argument_type(argument: ArgumentDef) -> str:
+    if argument.value_type is ValueType.ENUM:
+        base = f"enum:{','.join(argument.enum_values)}"
+    elif (
+        argument.value_type is ValueType.INT
+        and argument.minimum is not None
+        and argument.maximum is not None
+    ):
+        base = f"int:{int(argument.minimum)}:{int(argument.maximum)}"
+    elif (
+        argument.value_type is ValueType.FLOAT
+        and argument.minimum is not None
+        and argument.maximum is not None
+    ):
+        base = f"float:{argument.minimum}:{argument.maximum}"
+    else:
+        base = argument.value_type.value
+
+    if argument.is_optional:
+        base += "?"
+    if argument.is_vararg:
+        base += "..."
+    return base
+
+
 @dataclass(slots=True)
 class _LinkContext:
     schema_registry: dict[str, NodeDef] = field(default_factory=dict)

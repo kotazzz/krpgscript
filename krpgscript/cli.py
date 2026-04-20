@@ -10,14 +10,24 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from krpgscript.parser import (
+    Command,
     ParseError,
+    Section,
     format_text,
     format_traceback,
     node_to_dict,
+    parse_text,
 )
-from krpgscript.semantic import SemanticError, compile_project, format_semantic_traceback
+from krpgscript.semantic import (
+    SemanticError,
+    build_semantic_annotations,
+    compile_project,
+    format_semantic_traceback,
+)
 
 _SCRIPT_SUFFIX = ".krpg"
+_TREE_TOKEN_COLLAPSE_THRESHOLD = 24
+_TREE_TOKEN_EDGE = 3
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -47,6 +57,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     json_parser.add_argument("-o", "--output", type=Path, help="output JSON file")
 
+    tree_parser = subparsers.add_parser("tree", help="print KRPG tree")
+    tree_parser.add_argument(
+        "paths",
+        nargs="+",
+        help="source file, directory, or glob pattern to render",
+    )
+    tree_parser.add_argument(
+        "-semantic",
+        "--semantic",
+        action="store_true",
+        help="include semantic argument type annotations",
+    )
+
     return parser
 
 
@@ -65,6 +88,9 @@ def run(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "json":
         return _run_json(paths, args.output)
+
+    if args.command == "tree":
+        return _run_tree(paths, args.semantic)
 
     parser.exit(2, "Unknown command\n")
     return 2
@@ -159,6 +185,92 @@ def _run_json(paths: list[Path], output: Path | None) -> int:
         print(f"Wrote: {output}")
 
     return 0
+
+
+def _run_tree(paths: list[Path], semantic: bool) -> int:
+    errors: list[str] = []
+    rendered: list[str] = []
+
+    for path in paths:
+        try:
+            if semantic:
+                project = compile_project(path)
+                root = project.root
+                annotations = build_semantic_annotations(root, project.schema_registry)
+            else:
+                source = path.read_text(encoding="utf-8")
+                root = parse_text(source, source_name=str(path))
+                annotations = {}
+        except (OSError, ParseError, SemanticError, ValueError) as error:
+            if isinstance(error, ParseError):
+                errors.append(format_traceback(error))
+            elif isinstance(error, SemanticError):
+                errors.append(format_semantic_traceback(error))
+            else:
+                errors.append(f"{path}: {error}")
+            continue
+
+        lines = [str(path)]
+        lines.extend(_render_tree_lines(root, annotations=annotations))
+        rendered.append("\n".join(lines))
+
+    if errors:
+        for error in errors:
+            print(error, file=sys.stderr)
+        return 1
+
+    print("\n\n".join(rendered))
+    return 0
+
+
+def _render_tree_lines(root: Section, *, annotations: dict[int, str]) -> list[str]:
+    lines: list[str] = []
+    children = root.children
+    for index, child in enumerate(children):
+        is_last = index == len(children) - 1
+        lines.extend(_render_node_lines(child, prefix="", is_last=is_last, annotations=annotations))
+    return lines
+
+
+def _render_node_lines(
+    node: Section | Command,
+    *,
+    prefix: str,
+    is_last: bool,
+    annotations: dict[int, str],
+) -> list[str]:
+    branch = "`- " if is_last else "|- "
+    lines = [f"{prefix}{branch}{_node_label(node, annotations=annotations)}"]
+
+    if isinstance(node, Section) and node.children:
+        child_prefix = f"{prefix}{'   ' if is_last else '|  '}"
+        for index, child in enumerate(node.children):
+            child_is_last = index == len(node.children) - 1
+            lines.extend(
+                _render_node_lines(
+                    child,
+                    prefix=child_prefix,
+                    is_last=child_is_last,
+                    annotations=annotations,
+                )
+            )
+
+    return lines
+
+
+def _node_label(node: Section | Command, *, annotations: dict[int, str]) -> str:
+    raw = " ".join(_collapse_tree_token(str(token)) for token in node.content)
+    label = raw or "<root>"
+    annotation = annotations.get(id(node))
+    if annotation:
+        return f"{label} + {annotation}"
+    return label
+
+
+def _collapse_tree_token(token: str) -> str:
+    if len(token) <= _TREE_TOKEN_COLLAPSE_THRESHOLD:
+        return token
+    return f"{token[:_TREE_TOKEN_EDGE]}...{token[-_TREE_TOKEN_EDGE:]}"
 
 
 def _resolve_paths(raw_paths: Sequence[str], parser: argparse.ArgumentParser) -> list[Path]:
