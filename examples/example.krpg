@@ -1,7 +1,7 @@
 !include example.krpg.d
 
 items {
-    sword Sword Desc ERROR {}
+    sword Sword Desc {}
 }
 actions {
     menu "Hello" {
